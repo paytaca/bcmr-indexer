@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **BCHN node outages no longer stall or crash the indexer.** RPC calls use a 5s
+  connect timeout (`BCHN_RPC_CONNECT_TIMEOUT`); the first connection-level failure
+  opens a process-wide circuit breaker (`BCHN_RPC_COOLDOWN`, default 15s) so queued
+  work fails fast instead of each task burning a read timeout, and the outage is
+  logged once per transition rather than once per cooldown lapse. The block scanner,
+  mempool listener, rescan command and date-backfill tasks pause through an outage
+  instead of exiting.
+- **A silent ZMQ subscription is now reported.** The mempool listener polls through a
+  monitor socket, so a blocked or disabled ZMQ port logs a connection error instead
+  of looking identical to an idle mempool.
+- **Served BCMR contents are verified against the on-chain hash.** The hash is
+  computed over the downloaded bytes, and a format-valid file that does not match
+  the OP_RETURN commitment no longer replaces verified registry contents;
+  `allow_hash_mismatch` remains the explicit per-registry override. Both OP_RETURN
+  encodings (CHIP-BCMR 32-byte push and the older 64-char hex push) are decoded by
+  `decode_bcmr_op_return_asm`.
+
 ## [0.1.0] - 2026-01-31
 Initial public release of the **BCMR Indexer**: a Django-based indexer + API for Bitcoin Cash Metadata Registry (BCMR) data and CashTokens registry/identity snapshots.
 
