@@ -1,4 +1,5 @@
 from bcmr_main.utils import *
+from bcmr_main.utils import decode_bcmr_op_return_asm, download_url, normalize_bcmr_url
 from django.db import transaction
 from bcmr_main.models import (
     Registry
@@ -7,6 +8,7 @@ from bcmr_main.app.BitcoinCashMetadataRegistry import BitcoinCashMetadataRegistr
 from jsonschema import ValidationError
 from json.decoder import JSONDecodeError
 from urllib.parse import urlparse
+import hashlib
 import logging
 import json
 
@@ -25,11 +27,13 @@ _COMPARED_FIELDS = (
 )
 
 
-def log_invalid_op_return(txid, encoded_bcmr_json_hash, hash_standards):
-    LOGGER.error('--- Invalid OP_RETURN data received ---\n\n')
-    LOGGER.error(f'TXID: {txid}')
-    LOGGER.error(f'Encoded BCMR JSON Hash: {encoded_bcmr_json_hash}')
-    LOGGER.error(f'COMPARED AGAINST: {str(hash_standards)}')
+def log_bcmr_hash_mismatch(txid, on_chain_hash, file_hash):
+    LOGGER.error(
+        'BCMR hash mismatch for txid %s: the OP_RETURN commits to %s but the '
+        'published file hashes to %s. Keeping the last verified contents; the '
+        'publisher has to republish with a new OP_RETURN.',
+        txid, on_chain_hash or '<undecodable>', file_hash
+    )
 
 
 def _save_if_changed(registry_obj, original):
@@ -52,16 +56,15 @@ def process_op_return(
     date
 ):
     with transaction.atomic():
-        op_return_split = op_return.split(' ')
-        encoded_bcmr_json_hash = op_return_split[2]
-        encoded_bcmr_url = op_return_split[3]
+        decoded = decode_bcmr_op_return_asm(op_return)
+        if not decoded:
+            LOGGER.error('Undecodable BCMR OP_RETURN for txid %s: %s', txid, op_return)
+            return False, ''
 
-        decoded_bcmr_json_hash = decode_str(encoded_bcmr_json_hash)
-        decoded_bcmr_url = decode_url(encoded_bcmr_url)
-
-        # Double checking of <BCMR> OP_RETURN code
-        if op_return.split(' ')[1] != '1380795202':
-            return False, decoded_bcmr_url 
+        # Normalized lowercase hex for both publication formats: the CHIP-BCMR
+        # 32-byte push and the older 64-ASCII-character hex push.
+        on_chain_hash = decoded.content_hash
+        decoded_bcmr_url = normalize_bcmr_url(decoded.uris[0]) if decoded.uris else ''
 
         registry_obj, _ = Registry.objects.get_or_create(
             txid=txid,
@@ -102,27 +105,48 @@ def process_op_return(
         registry_obj.bcmr_request_status = status_code
 
         validity_checks['bcmr_file_accessible'] = status_code == 200
-        proceed = False
         if status_code == 200:
-            if registry_obj.allow_hash_mismatch:
-                proceed = True
-            else:
-                encoded_response_json_hash = encode_str(response.text)
-                if encoded_response_json_hash in [decoded_bcmr_json_hash, encoded_bcmr_json_hash]:
-                    validity_checks['bcmr_hash_match'] = True
-                    proceed = True
-                else:
-                    validity_checks['bcmr_hash_match'] = False
-                    proceed = False
-                    log_invalid_op_return(txid, encoded_response_json_hash, [decoded_bcmr_json_hash, encoded_bcmr_json_hash])
+            # Hash the bytes we actually received: re-encoding a decoded body
+            # would hash something other than what the publisher served.
+            file_hash = hashlib.sha256(response.content).hexdigest()
+            hash_matched = file_hash == on_chain_hash
+            validity_checks['bcmr_hash_match'] = hash_matched
 
-                try:
-                    BitcoinCashMetadataRegistry.validate_contents(response.text)
-                    validity_checks['bcmr_format_valid'] = True
-                    proceed = True
-                except (JSONDecodeError, ValidationError):
-                    validity_checks['bcmr_format_valid'] = False
-                    proceed = False
+            try:
+                BitcoinCashMetadataRegistry.validate_contents(response.text)
+                validity_checks['bcmr_format_valid'] = True
+            except (JSONDecodeError, ValidationError):
+                validity_checks['bcmr_format_valid'] = False
+
+            if hash_matched:
+                proceed = validity_checks['bcmr_format_valid']
+            elif registry_obj.allow_hash_mismatch:
+                # Explicit per-registry override set by an operator.
+                validity_checks['hash_mismatch_allowed'] = True
+                proceed = validity_checks['bcmr_format_valid']
+                LOGGER.warning(
+                    'Accepting unverified BCMR contents for registry ID # %s '
+                    '(allow_hash_mismatch is set).',
+                    registry_obj.id
+                )
+            else:
+                # A well-formed document is not a valid publication: the
+                # on-chain hash is the only proof the content is the one the
+                # publisher committed to. Never adopt unverified contents.
+                proceed = False
+                previously_mismatched = (
+                    (original['validity_checks'] or {}).get('bcmr_hash_match') is False
+                )
+                if previously_mismatched:
+                    # Still the same unrepublished edit: the row is unchanged,
+                    # so an ERROR per 20s poll is pure noise.
+                    LOGGER.info(
+                        'BCMR hash still mismatched for registry ID # %s '
+                        '(published %s, served %s); contents left unchanged.',
+                        registry_obj.id, on_chain_hash, file_hash
+                    )
+                else:
+                    log_bcmr_hash_mismatch(txid, on_chain_hash, file_hash)
 
             if proceed:
                 try:

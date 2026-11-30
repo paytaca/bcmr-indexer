@@ -12,7 +12,6 @@ from decouple import config
 import pytz
 import random
 import requests
-import hashlib
 import logging
 import redis
 
@@ -36,31 +35,20 @@ def timestamp_to_date(timestamp):
     return datetime.fromtimestamp(timestamp).replace(tzinfo=pytz.utc)
 
 
-def decode_str(encoded_string):
-    try:
-        return bytearray.fromhex(encoded_string).decode()
-    except UnicodeDecodeError as ude:
+def normalize_bcmr_url(url):
+    """Add the scheme an OP_RETURN publication omits.
+
+    Publishers push either a domain (``api.example.com``) or an IPFS CID; the
+    scheme is implied by whether the value has dots.
+    """
+    if not url:
         return ''
-    except ValueError:
-        return ''
-
-
-def encode_str(raw_string):
-    binary_content = bytearray()
-    binary_content.extend(raw_string.encode())
-    hasher = hashlib.sha256(binary_content)
-    return hasher.hexdigest()
-
-
-def decode_url(encoded_url):
-    decoded_bcmr_url = decode_str(encoded_url)
-    if '.' in decoded_bcmr_url:
-        if not decoded_bcmr_url.startswith('https://'):
-            decoded_bcmr_url = 'https://' + decoded_bcmr_url
-    else:
-        if not decoded_bcmr_url.startswith('ipfs://'):
-            decoded_bcmr_url = 'ipfs://' + decoded_bcmr_url
-    return decoded_bcmr_url
+    if '.' in url:
+        if not url.startswith('https://'):
+            return 'https://' + url
+    elif not url.startswith('ipfs://'):
+        return 'ipfs://' + url
+    return url
 
 
 def _request_url(url):
