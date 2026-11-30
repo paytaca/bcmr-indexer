@@ -109,19 +109,33 @@ class Command(BaseCommand):
             # ct_activation_block = 186438
 
         self._attempts = {}
+        # The circuit breaker already reports the outage once; the poll loop
+        # must not add a line every POLL_INTERVAL on top of it.
+        unavailable_logged = False
 
         while True:
             try:
                 latest_block = node.get_latest_block()
-            except Exception:
-                # The node (or its SSH tunnel) can be briefly unreachable.
+            except BCHNUnavailable as exc:
                 # Retrying beats being restarted by supervisord.
+                if not unavailable_logged:
+                    unavailable_logged = True
+                    LOGGER.warning(
+                        'Node unavailable (%s); pausing until it recovers.', exc
+                    )
+                time.sleep(POLL_INTERVAL)
+                continue
+            except Exception:
                 LOGGER.exception(
                     'Could not get latest block height, retrying in %ss.',
                     POLL_INTERVAL
                 )
                 time.sleep(POLL_INTERVAL)
                 continue
+
+            if unavailable_logged:
+                unavailable_logged = False
+                LOGGER.info('Node reachable, resuming block scan.')
 
             if latest_block is None:
                 LOGGER.warning(

@@ -14,7 +14,7 @@ import dateutil.parser
 from operator import itemgetter
 from dateutil.parser import parse as parse_datetime
 from bcmr_main.op_return import *
-from bcmr_main.bchn import BCHN
+from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.models import *
 from bcmr_main.utils import timestamp_to_date, fetch_authchain_from_chaingraph, transform_to_paytaca_expected_format
 
@@ -296,6 +296,12 @@ def record_txn_dates(qs, bchn):
         if hasattr(element, 'txid'):
             try:
                 tx = bchn._get_raw_transaction(element.txid)
+            except BCHNUnavailable:
+                # Node is down; the next scheduled pass will backfill dates.
+                LOGGER.warning(
+                    'Skipping date backfill, BCHN node unavailable.'
+                )
+                return
             except Exception:
                 # Node may not have the tx (or the RPC hiccuped); skip it so
                 # one bad record doesn't abort the whole recheck pass.
@@ -327,6 +333,11 @@ def recheck_unconfirmed_txn_details():
     for output in outputs:
         try:
             tx = bchn._get_raw_transaction(output.txid)
+        except BCHNUnavailable:
+            LOGGER.warning(
+                'Aborting unconfirmed detail recheck, BCHN node unavailable.'
+            )
+            return
         except Exception:
             LOGGER.exception(f'Could not fetch tx {output.txid} while rechecking')
             continue
