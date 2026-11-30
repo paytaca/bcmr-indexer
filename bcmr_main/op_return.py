@@ -1,5 +1,4 @@
 from bcmr_main.utils import *
-from bcmr_main.utils import decode_bcmr_op_return_asm, download_url, normalize_bcmr_url
 from django.db import transaction
 from bcmr_main.models import (
     Registry
