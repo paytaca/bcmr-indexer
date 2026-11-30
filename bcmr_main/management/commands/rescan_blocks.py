@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from bcmr_main.bchn import BCHN
+from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.models import BlockScan
 from bcmr_main.tasks import process_tx
 
@@ -41,7 +41,10 @@ class Command(BaseCommand):
             raise CommandError('--start must be less than or equal to --end')
 
         node = BCHN()
-        latest_block = node.get_latest_block()
+        try:
+            latest_block = node.get_latest_block()
+        except BCHNUnavailable as exc:
+            raise CommandError(f'Could not reach the node: {exc}')
         if latest_block is None:
             raise CommandError('Could not reach the node to read the chain height')
         if end > latest_block:

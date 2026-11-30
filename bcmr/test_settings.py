@@ -271,6 +271,8 @@ BCHN_RPC_PASSWORD = decipher(config('BCHN_RPC_PASSWORD'))
 BCHN_NODE = f'http://{RPC_USER}:{BCHN_RPC_PASSWORD}@bchn:8332'
 BCHN_RPC_TIMEOUT = config('BCHN_RPC_TIMEOUT', default=60, cast=int)
 BCHN_RPC_MAX_RETRIES = config('BCHN_RPC_MAX_RETRIES', default=3, cast=int)
+BCHN_RPC_CONNECT_TIMEOUT = config('BCHN_RPC_CONNECT_TIMEOUT', default=5, cast=int)
+BCHN_RPC_COOLDOWN = config('BCHN_RPC_COOLDOWN', default=15, cast=int)
 
 
 # Watchtower webhook

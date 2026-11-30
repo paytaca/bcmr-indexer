@@ -1,5 +1,7 @@
 from unittest import mock
 
+import logging
+
 import pytest
 from bcmr_main import op_return
 from bcmr_main.op_return import process_op_return
@@ -88,23 +90,73 @@ class TestWatchedRegistryIdempotency:
         assert saved == [], "unchanged registry was written %s time(s)" % len(saved)
         assert Registry.objects.get().contents == registry.contents
 
-    def test_changed_contents_are_still_saved(self):
+    def test_changed_contents_are_still_saved_with_allow_hash_mismatch(self):
+        """An operator can adopt a republished file by setting the override.
+
+        A plain hash mismatch must not do this (see the mismatch test below);
+        `allow_hash_mismatch` is the explicit escape hatch.
+        """
         self._seed()
         before = Registry.objects.get().contents
+        Registry.objects.update(allow_hash_mismatch=True)
 
         class FakeResponse:
             status_code = 200
             text = '{"registry_version": 2, "name": "changed"}'
+            content = b'{"registry_version": 2, "name": "changed"}'
 
         with mock.patch.object(op_return, 'download_url', return_value=FakeResponse()), \
-             mock.patch.object(op_return, 'encode_str', return_value=None), \
              mock.patch.object(
                  op_return.BitcoinCashMetadataRegistry, 'validate_contents'
              ):
-            process_op_return(
+            validity_checks, _url = process_op_return(
                 self.TXID, 0, self.OP_RETURN, None, timestamp_to_date(self.DATE)
             )
 
+        assert validity_checks['hash_mismatch_allowed'] is True
         after = Registry.objects.get().contents
         assert after != before
         assert after == {'registry_version': 2, 'name': 'changed'}
+
+    def test_hash_mismatch_keeps_verified_contents_and_logs_once(self, caplog):
+        """Republishing must not silently override verified contents.
+
+        The on-chain hash is the only proof the served file is the published
+        one. A publisher who edited the file in place produces a format-valid
+        document that fails the hash; adopting it would let anyone who controls
+        the hosting URL rewrite the registry.
+        """
+        self._seed()
+        verified = Registry.objects.get().contents
+
+        class TamperedResponse:
+            status_code = 200
+            text = '{"registry_version": 2, "name": "tampered"}'
+            content = b'{"registry_version": 2, "name": "tampered"}'
+
+        with caplog.at_level(logging.ERROR, logger='bcmr_main.op_return'):
+            with mock.patch.object(
+                op_return, 'download_url', return_value=TamperedResponse()
+            ):
+                validity_checks, _url = process_op_return(
+                    self.TXID, 0, self.OP_RETURN, None, timestamp_to_date(self.DATE)
+                )
+
+        assert validity_checks['bcmr_hash_match'] is False
+        assert Registry.objects.get().contents == verified
+        assert any('hash mismatch' in record.getMessage().lower()
+                   for record in caplog.records if record.levelno == logging.ERROR)
+
+        # The registry is polled every 20s: repeating the same ERROR forever
+        # buries real failures. Only the transition deserves one.
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger='bcmr_main.op_return'):
+            with mock.patch.object(
+                op_return, 'download_url', return_value=TamperedResponse()
+            ):
+                process_op_return(
+                    self.TXID, 0, self.OP_RETURN, None, timestamp_to_date(self.DATE)
+                )
+
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert Registry.objects.get().contents == verified

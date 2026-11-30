@@ -296,6 +296,12 @@ BCHN_NODE = f'{BCHN_SCHEME}://{RPC_USER}:{BCHN_RPC_PASSWORD}@{BCHN_HOST}:{BCHN_R
 # timeout, node restart) block an indexing process forever.
 BCHN_RPC_TIMEOUT = config('BCHN_RPC_TIMEOUT', default=60, cast=int)
 BCHN_RPC_MAX_RETRIES = config('BCHN_RPC_MAX_RETRIES', default=3, cast=int)
+# Opening the socket must be fast; a dead host or dropped tunnel should not
+# cost a full read timeout per attempt.
+BCHN_RPC_CONNECT_TIMEOUT = config('BCHN_RPC_CONNECT_TIMEOUT', default=5, cast=int)
+# After a connection-level failure, skip RPC calls for this long instead of
+# making every queued task rediscover that the node is down.
+BCHN_RPC_COOLDOWN = config('BCHN_RPC_COOLDOWN', default=15, cast=int)
 
 BCHN_ZMQ_PORT = config('BCHN_ZMQ_PORT', '28332')
 
