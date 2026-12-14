@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from django.conf import settings
+from django.db.models import F
 from django.utils import timezone
 from requests.adapters import HTTPAdapter, Retry
 from urllib3.exceptions import LocationParseError, MaxRetryError
@@ -29,6 +30,26 @@ _redis_pool = redis.ConnectionPool(
 def get_redis_client():
     """Return a Redis client backed by the shared connection pool."""
     return redis.Redis(connection_pool=_redis_pool)
+
+
+def get_latest_registry_for_category(category):
+    """Return the most recently published registry for ``category``.
+
+    ``publisher_id`` is a foreign key, not a publication order: a registry
+    published from a lower-ID identity output can be newer than one published
+    from a higher-ID output. Ordering by it can therefore return a stale
+    registry and hide metadata added by a later publication (for example a
+    ``token-page`` extension). Publication time is the authoritative order;
+    the row id breaks ties and orders rows without a timestamp.
+    """
+    return (
+        Registry.objects.filter(
+            contents__identities__has_key=category,
+            publisher__identities__contains=[category],
+        )
+        .order_by(F('date_created').desc(nulls_last=True), F('id').desc())
+        .first()
+    )
 
 
 def timestamp_to_date(timestamp):

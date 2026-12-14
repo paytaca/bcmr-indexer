@@ -1,12 +1,15 @@
 from unittest import mock
 
 import logging
+from datetime import timedelta
 
 import pytest
+from django.utils import timezone
 from bcmr_main import op_return
+from bcmr_main.app.BitcoinCashMetadataRegistry import BitcoinCashMetadataRegistry
 from bcmr_main.op_return import process_op_return
-from bcmr_main.utils import timestamp_to_date
-from bcmr_main.models import Registry
+from bcmr_main.utils import get_latest_registry_for_category, timestamp_to_date
+from bcmr_main.models import IdentityOutput, Registry
 
 
 VALID_OP_RETURNS = [
@@ -160,3 +163,90 @@ class TestWatchedRegistryIdempotency:
 
         assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
         assert Registry.objects.get().contents == verified
+
+
+class TestTokenPageExtensionPreservation:
+    """The indexer exposes BCMR snapshots verbatim, so a newer `token-page`
+    extension must survive validation, snapshot selection, and the newest-
+    registry lookup used by the token and registry APIs."""
+
+    CATEGORY = 'a' * 64
+    OLD = '2024-01-01T00:00:00Z'
+    NEW = '2024-02-01T00:00:00Z'
+
+    def _snapshot(self, with_token_page):
+        snapshot = {
+            'name': 'Token Page Test',
+            'token': {'category': self.CATEGORY, 'symbol': 'TPT', 'decimals': 0},
+        }
+        if with_token_page:
+            snapshot['extensions'] = {
+                'token-page': {
+                    'version': '0.1.0',
+                    'dataSource': 'https://example.com/token.json',
+                    'dataTypes': '{"type":"object"}',
+                    'markUp': '# Token Page',
+                }
+            }
+        return snapshot
+
+    def _contents(self, snapshots, latest_revision):
+        return {
+            '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
+            'version': {'major': 0, 'minor': 0, 'patch': 0},
+            'latestRevision': latest_revision,
+            'registryIdentity': self.CATEGORY,
+            'identities': {self.CATEGORY: snapshots},
+        }
+
+    def test_extension_survives_validation_and_snapshot_selection(self):
+        # Newer revision is inserted first: object insertion order would pick
+        # the older, extension-less revision.
+        contents = self._contents(
+            {
+                self.NEW: self._snapshot(with_token_page=True),
+                self.OLD: self._snapshot(with_token_page=False),
+            },
+            self.NEW,
+        )
+
+        BitcoinCashMetadataRegistry.validate_contents(contents)
+        registry = BitcoinCashMetadataRegistry(contents)
+
+        snapshot = registry.get_identity_snapshot()
+        assert snapshot['extensions']['token-page']['version'] == '0.1.0'
+
+    @pytest.mark.django_db
+    def test_api_lookup_prefers_publication_time_over_publisher_id(self):
+        low_publisher = IdentityOutput.objects.create(
+            txid='1' * 64, identities=[self.CATEGORY],
+        )
+        high_publisher = IdentityOutput.objects.create(
+            txid='2' * 64, identities=[self.CATEGORY],
+        )
+
+        old_registry = Registry.objects.create(
+            txid='3' * 64,
+            index=0,
+            publisher=high_publisher,
+            contents=self._contents(
+                {self.OLD: self._snapshot(with_token_page=False)}, self.OLD,
+            ),
+            date_created=timezone.now() - timedelta(days=1),
+        )
+        new_registry = Registry.objects.create(
+            txid='4' * 64,
+            index=0,
+            publisher=low_publisher,
+            contents=self._contents(
+                {self.NEW: self._snapshot(with_token_page=True)}, self.NEW,
+            ),
+            date_created=timezone.now(),
+        )
+
+        # The newer publication has the lower publisher id.
+        assert old_registry.publisher_id > new_registry.publisher_id
+
+        latest = get_latest_registry_for_category(self.CATEGORY)
+        assert latest.id == new_registry.id
+        assert latest.contents['identities'][self.CATEGORY][self.NEW]['extensions']['token-page']
