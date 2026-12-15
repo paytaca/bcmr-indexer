@@ -7,7 +7,7 @@ Bitcoin Cash Metadata Registry (BCMR) indexer and validator
 Requirements:
 1. Ubuntu 22.04.4
 2. Docker version 24.0.7
-3. docker-compose version 1.29.2
+3. Docker Compose v2 (`docker compose`, bundled with Docker Engine 24+)
 4. Latest version of BCHN with tx index, rpc, and zmq enabled
 
 ## API endpoints
@@ -54,8 +54,8 @@ Requirements:
 
 1. Copy `.env_template` and rename the copy to `.env`
 2. Update the variables that need to be changed in `.env`
-3. Run `docker-compose build`
-4. Run `docker-compose up`
+3. Run `docker compose build`
+4. Run `docker compose up`
 5. Check if it is up and running at http://localhost:8000
 
 ## Public instance
