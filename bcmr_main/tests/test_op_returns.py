@@ -1,12 +1,23 @@
 from unittest import mock
 
+import json
 import logging
+from datetime import timedelta
 
 import pytest
+from django.utils import timezone
+from rest_framework.test import APIRequestFactory
 from bcmr_main import op_return
+from bcmr_main.app.BitcoinCashMetadataRegistry import BitcoinCashMetadataRegistry
 from bcmr_main.op_return import process_op_return
-from bcmr_main.utils import timestamp_to_date
-from bcmr_main.models import Registry
+from bcmr_main.utils import (
+    get_latest_registry_for_category,
+    timestamp_to_date,
+    token_metadata_cache_key,
+    transform_to_paytaca_expected_format,
+)
+from bcmr_main.models import IdentityOutput, Registry, Token
+from bcmr_main.views.token_view import TokenView
 
 
 VALID_OP_RETURNS = [
@@ -160,3 +171,195 @@ class TestWatchedRegistryIdempotency:
 
         assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
         assert Registry.objects.get().contents == verified
+
+
+class TestTokenPageExtensionPreservation:
+    """A newer `token-page` extension must survive validation, snapshot
+    selection, and the newest-registry lookup used by the token and registry
+    APIs, and the token API must expose it as a precomputed `hasTokenPage`."""
+
+    CATEGORY = 'a' * 64
+    OLD = '2024-01-01T00:00:00Z'
+    NEW = '2024-02-01T00:00:00Z'
+
+    def _snapshot(self, with_token_page):
+        snapshot = {
+            'name': 'Token Page Test',
+            'token': {'category': self.CATEGORY, 'symbol': 'TPT', 'decimals': 0},
+        }
+        if with_token_page:
+            snapshot['extensions'] = {
+                'token-page': {
+                    'version': '0.1.0',
+                    'dataSource': 'https://example.com/token.json',
+                    'dataTypes': '{"type":"object"}',
+                    'markUp': '# Token Page',
+                }
+            }
+        return snapshot
+
+    def _contents(self, snapshots, latest_revision):
+        return {
+            '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
+            'version': {'major': 0, 'minor': 0, 'patch': 0},
+            'latestRevision': latest_revision,
+            'registryIdentity': self.CATEGORY,
+            'identities': {self.CATEGORY: snapshots},
+        }
+
+    def test_extension_survives_validation_and_snapshot_selection(self):
+        # Newer revision is inserted first: object insertion order would pick
+        # the older, extension-less revision.
+        contents = self._contents(
+            {
+                self.NEW: self._snapshot(with_token_page=True),
+                self.OLD: self._snapshot(with_token_page=False),
+            },
+            self.NEW,
+        )
+
+        BitcoinCashMetadataRegistry.validate_contents(contents)
+        registry = BitcoinCashMetadataRegistry(contents)
+
+        snapshot = registry.get_identity_snapshot()
+        assert snapshot['extensions']['token-page']['version'] == '0.1.0'
+
+    @pytest.mark.django_db
+    def test_api_lookup_prefers_publication_time_over_publisher_id(self):
+        low_publisher = IdentityOutput.objects.create(
+            txid='1' * 64, identities=[self.CATEGORY],
+        )
+        high_publisher = IdentityOutput.objects.create(
+            txid='2' * 64, identities=[self.CATEGORY],
+        )
+
+        old_registry = Registry.objects.create(
+            txid='3' * 64,
+            index=0,
+            publisher=high_publisher,
+            contents=self._contents(
+                {self.OLD: self._snapshot(with_token_page=False)}, self.OLD,
+            ),
+            date_created=timezone.now() - timedelta(days=1),
+        )
+        new_registry = Registry.objects.create(
+            txid='4' * 64,
+            index=0,
+            publisher=low_publisher,
+            contents=self._contents(
+                {self.NEW: self._snapshot(with_token_page=True)}, self.NEW,
+            ),
+            date_created=timezone.now(),
+        )
+
+        # The newer publication has the lower publisher id.
+        assert old_registry.publisher_id > new_registry.publisher_id
+
+        latest = get_latest_registry_for_category(self.CATEGORY)
+        assert latest.id == new_registry.id
+        assert latest.contents['identities'][self.CATEGORY][self.NEW]['extensions']['token-page']
+
+    def test_transform_materializes_has_token_page(self):
+        snapshot = self._snapshot(with_token_page=True)
+
+        response, _ = transform_to_paytaca_expected_format(snapshot, '', False)
+
+        assert response['hasTokenPage'] is True
+
+    def test_transform_reports_missing_token_page(self):
+        snapshot = self._snapshot(with_token_page=False)
+
+        response, _ = transform_to_paytaca_expected_format(snapshot, '', False)
+
+        assert response['hasTokenPage'] is False
+
+    def test_transform_treats_empty_token_page_extension_as_absent(self):
+        snapshot = self._snapshot(with_token_page=False)
+        snapshot['extensions'] = {'token-page': {}}
+
+        response, _ = transform_to_paytaca_expected_format(snapshot, '', False)
+
+        assert response['hasTokenPage'] is False
+
+
+class _RecordingRedis:
+    """In-memory stand-in for the metadata payload cache."""
+
+    def __init__(self):
+        self.store = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
+    def keys(self, pattern='*'):
+        return []
+
+    def delete(self, *keys):
+        return 0
+
+
+@pytest.mark.django_db
+class TestTokenEndpointHasTokenPage:
+    CATEGORY = 'a' * 64
+    REVISION = '2024-02-01T00:00:00Z'
+
+    def _registry(self, with_token_page):
+        snapshot = {
+            'name': 'Token Page API Test',
+            'token': {'category': self.CATEGORY, 'symbol': 'TPT', 'decimals': 0},
+        }
+        if with_token_page:
+            snapshot['extensions'] = {
+                'token-page': {
+                    'version': '0.1.0',
+                    'dataSource': 'https://example.com/token.json',
+                    'dataTypes': '{"type":"object"}',
+                    'markUp': '# Token Page',
+                }
+            }
+        publisher = IdentityOutput.objects.create(
+            txid='1' * 64, identities=[self.CATEGORY],
+        )
+        return Registry.objects.create(
+            txid='3' * 64,
+            index=0,
+            publisher=publisher,
+            contents={
+                '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
+                'version': {'major': 0, 'minor': 0, 'patch': 0},
+                'latestRevision': self.REVISION,
+                'registryIdentity': self.CATEGORY,
+                'identities': {self.CATEGORY: {self.REVISION: snapshot}},
+            },
+            date_created=timezone.now(),
+        )
+
+    def _get(self, cache, with_token_page):
+        with mock.patch('bcmr_main.signals.get_redis_client', return_value=cache), \
+                mock.patch('bcmr_main.views.token_view.get_redis_client', return_value=cache):
+            self._registry(with_token_page)
+            Token.objects.create(category=self.CATEGORY, is_nft=False)
+            request = APIRequestFactory().get(f'/api/tokens/{self.CATEGORY}/')
+            response = TokenView.as_view()(request, category=self.CATEGORY)
+        return json.loads(response.content)
+
+    def test_response_reports_token_page(self):
+        cache = _RecordingRedis()
+
+        payload = self._get(cache, with_token_page=True)
+
+        assert payload['hasTokenPage'] is True
+        # Precomputed into the cached payload, not recomputed by each request.
+        cached = json.loads(cache.store[token_metadata_cache_key(self.CATEGORY)])
+        assert cached['hasTokenPage'] is True
+
+    def test_response_reports_no_token_page(self):
+        payload = self._get(_RecordingRedis(), with_token_page=False)
+
+        assert payload['hasTokenPage'] is False

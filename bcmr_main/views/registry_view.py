@@ -3,7 +3,7 @@ from django.http import JsonResponse
 from rest_framework import status
 from rest_framework.response import Response
 from bcmr_main.models import Registry
-from bcmr_main.utils import get_redis_client
+from bcmr_main.utils import get_latest_registry_for_category, get_redis_client
 import json
 import hashlib
 
@@ -37,15 +37,12 @@ class RegistryView(APIView):
         if cached_response:
             response = json.loads(cached_response)
         else:
-            try:
-                registry = Registry.objects.filter(
-                    contents__identities__has_key=category,
-                    publisher__identities__contains=[category]
-                ).latest('publisher_id')
-                response = registry.contents
-                client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
-            except Registry.DoesNotExist:
+            registry = get_latest_registry_for_category(category)
+            if registry is None:
                 return Response(status=status.HTTP_404_NOT_FOUND)
+
+            response = registry.contents
+            client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
 
         resp = _json_response_with_cache_headers(response)
 
