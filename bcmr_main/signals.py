@@ -3,7 +3,7 @@ from django.dispatch import receiver
 from bcmr_main.tasks import resolve_metadata
 from bcmr_main.op_return import process_op_return
 from bcmr_main.models import Registry, Token, TokenMetadata
-from bcmr_main.utils import get_redis_client
+from bcmr_main.utils import TOKEN_METADATA_CACHE_PREFIX, get_redis_client
 
 @receiver(post_save, sender=Registry)
 def validate_registry(sender, instance=None, created=False, **kwargs):
@@ -48,8 +48,10 @@ def clear_cache(sender, instance=None, created=False, **kwargs):
     for c in categories:
         # Exact registry key (no wildcard suffix — the key has no sub-keys)
         keys_to_delete.append(f'registry:token:{c}')
-        # Wildcard for any metadata sub-keys
-        keys_to_delete += client.keys(f'metadata:token:{c}') + client.keys(f'metadata:token:{c}:*')
+        # Exact token key plus any NFT-type sub-keys, in the current and the
+        # pre-`hasTokenPage` key namespaces.
+        for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
+            keys_to_delete += client.keys(f'{prefix}:{c}') + client.keys(f'{prefix}:{c}:*')
 
     # Also bust the txid:vout cache entry for this specific registry record
     if instance.txid and instance.index is not None:

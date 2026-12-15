@@ -14,7 +14,7 @@ from dateutil.parser import parse as parse_datetime
 from bcmr_main.op_return import *
 from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.models import *
-from bcmr_main.utils import get_latest_registry_for_category, get_redis_client, timestamp_to_date, fetch_authchain_from_chaingraph, transform_to_paytaca_expected_format
+from bcmr_main.utils import get_latest_registry_for_category, get_redis_client, timestamp_to_date, fetch_authchain_from_chaingraph, token_metadata_cache_key, transform_to_paytaca_expected_format
 
 
 LOGGER = logging.getLogger(__name__)
@@ -465,6 +465,7 @@ def reindex_all_from_file():
 @shared_task(queue='resolve_metadata')
 def update_registry_and_nft_cache(category, nft_type_key):
     client = get_redis_client()
+    cache_key = token_metadata_cache_key(category, nft_type_key)
     r = get_latest_registry_for_category(category)
     if r:
         identity_snapshots = r.contents['identities'][category]
@@ -482,12 +483,12 @@ def update_registry_and_nft_cache(category, nft_type_key):
             response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, True)
             if nft_type_key:
                 if nft_type_key_exists:
-                    client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 60 * 24))
+                    client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
                 else:
                     # Saving, the default token metadata of non existing key, but expire early
-                    client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 15))
+                    client.set(cache_key, json.dumps(response), ex=(60 * 15))
             else:
-                client.set(f'metadata:token:{category}', json.dumps(response), ex=(60 * 60 * 24))
+                client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
 
 
 @shared_task(queue='watch_registry_changes')

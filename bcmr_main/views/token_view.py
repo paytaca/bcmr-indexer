@@ -7,7 +7,7 @@ from bcmr_main.tasks import update_registry_and_nft_cache
 import dateutil.parser
 from operator import itemgetter
 from dateutil.parser import parse as parse_datetime
-from bcmr_main.utils import get_latest_registry_for_category, get_redis_client, transform_to_paytaca_expected_format
+from bcmr_main.utils import get_latest_registry_for_category, get_redis_client, token_metadata_cache_key, transform_to_paytaca_expected_format
 
 # Only refresh a cached entry in the background at most this often, so a hot
 # token endpoint doesn't enqueue one task per request.
@@ -32,9 +32,7 @@ class TokenView(APIView):
         nft_type_key = kwargs.get('type_key', '') 
         
         client = get_redis_client()
-        cache_key = f'metadata:token:{category}'            
-        if nft_type_key: 
-            cache_key = f'metadata:token:{category}:{nft_type_key}'
+        cache_key = token_metadata_cache_key(category, nft_type_key)
         cached_response = client.get(cache_key)
 
         if cached_response:
@@ -57,12 +55,12 @@ class TokenView(APIView):
                             response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft)
                             if nft_type_key:
                                 if nft_type_key_exists:
-                                    client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 60 * 24))
+                                    client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
                                 else:
                                     # Saving, the default token metadata of non existing key, but expire early
-                                    client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 15))
+                                    client.set(cache_key, json.dumps(response), ex=(60 * 15))
                             else:
-                                client.set(f'metadata:token:{category}', json.dumps(response), ex=(60 * 60 * 24))
+                                client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
                 else:
                     # Standard BCMR format - dictionary with timestamp keys
                     snapshot_keys = identity_snapshots.keys()
@@ -79,11 +77,11 @@ class TokenView(APIView):
                         response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft)
                         if nft_type_key:
                             if nft_type_key_exists:
-                                client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 60 * 24))
+                                client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
                             else:
                                 # Saving, the default token metadata of non existing key, but expire early
-                                client.set(f'metadata:token:{category}:{nft_type_key}', json.dumps(response), ex=(60 * 15))
+                                client.set(cache_key, json.dumps(response), ex=(60 * 15))
                         else:
-                            client.set(f'metadata:token:{category}', json.dumps(response), ex=(60 * 60 * 24))
+                            client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
 
         return JsonResponse(response, safe=False)

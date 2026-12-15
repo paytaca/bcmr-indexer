@@ -1,5 +1,5 @@
 from django.core.management.base import BaseCommand
-from bcmr_main.utils import get_redis_client
+from bcmr_main.utils import TOKEN_METADATA_CACHE_PREFIX, get_redis_client
 
 
 class Command(BaseCommand):
@@ -18,11 +18,14 @@ class Command(BaseCommand):
                 keys_to_delete += client.keys('registry:*:*')
                 keys_to_delete += client.keys('metadata:token:*')
             else:
-                # Exact key (no sub-keys) + any wildcard sub-keys
+                # Exact registry key (no sub-keys) and token keys: exact plus
+                # any wildcard sub-keys, in the current and the
+                # pre-`hasTokenPage` key namespaces
                 keys_to_delete += client.keys(f'registry:token:{category}')
                 keys_to_delete += client.keys(f'registry:token:{category}:*')
-                keys_to_delete += client.keys(f'metadata:token:{category}')
-                keys_to_delete += client.keys(f'metadata:token:{category}:*')
+                for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
+                    keys_to_delete += client.keys(f'{prefix}:{category}')
+                    keys_to_delete += client.keys(f'{prefix}:{category}:*')
 
         valid_keys = [k for k in keys_to_delete if k is not None]
         if valid_keys:

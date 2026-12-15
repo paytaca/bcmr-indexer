@@ -32,6 +32,20 @@ def get_redis_client():
     return redis.Redis(connection_pool=_redis_pool)
 
 
+# Token payloads are schema-versioned inside the key: bump the version when the
+# response shape changes so entries written by an older deployment (with 24h
+# TTLs) cannot be served in place of the new shape.
+TOKEN_METADATA_CACHE_PREFIX = 'metadata:token:v2'
+
+
+def token_metadata_cache_key(category, nft_type_key=''):
+    """Cache key for the Paytaca-format token payload of ``category``."""
+    key = f'{TOKEN_METADATA_CACHE_PREFIX}:{category}'
+    if nft_type_key:
+        key += f':{nft_type_key}'
+    return key
+
+
 def get_latest_registry_for_category(category):
     """Return the most recently published registry for ``category``.
 
@@ -391,6 +405,12 @@ def transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft
         identity_snapshot.pop('_meta')
 
     if identity_snapshot:
+        # Precomputed at parse/read time and stored with the cached payload:
+        # clients only need a boolean, not the extension object itself.
+        extensions = identity_snapshot.get('extensions')
+        identity_snapshot['hasTokenPage'] = (
+            isinstance(extensions, dict) and bool(extensions.get('token-page'))
+        )
         identity_snapshot['is_nft'] = is_nft
         identity_snapshot['nft_type'] = nft_type
     
