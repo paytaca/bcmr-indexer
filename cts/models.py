@@ -1,9 +1,8 @@
-import redis
 import json
 from django.db import models
 from bcmr_main.models import Token
 from bcmr_main.models import Registry
-from decouple import config
+from bcmr_main.utils import get_redis_client
 from .tasks import update_nftmetadata_cache, update_tokencategorymetadata_cache
 from .registrycontenthelpers import get_token_category_basic, get_nft_type
 
@@ -13,7 +12,7 @@ class CashToken(Token):
   def nft_type(self):
     if not self.capability:
       return None
-    client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+    client = get_redis_client()
     cache_key = f'nftmetadata:{self.category}:{self.commitment}'  
     metadata = client.get(cache_key)
     
@@ -32,7 +31,7 @@ class CashToken(Token):
   @property
   def token_category(self):
 
-    client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+    client = get_redis_client()
     cache_key = f'tokencategorymetadata:{self.category}'
     metadata = client.get(cache_key)
     

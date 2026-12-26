@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand
 from django.conf import settings
 from django.db.models import Max
 from django.utils import timezone
-from bcmr_main.bchn import BCHN
+from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.tasks import process_tx
 from bcmr_main.models import *
 import logging

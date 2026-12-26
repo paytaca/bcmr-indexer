@@ -2,6 +2,7 @@ from unittest import mock
 
 import pytest
 
+from bcmr_main.bchn import BCHNUnavailable
 from bcmr_main.management.commands import block_scanner as bs
 from bcmr_main.models import BlockScan
 
@@ -99,6 +100,24 @@ class TestBlockScannerFailureHandling:
         assert results[:-1] == [False] * (bs.MAX_BLOCK_ATTEMPTS - 1)
         assert results[-1] is True
         assert BlockScan.objects.get(height=800040).scanned is True
+
+    def test_handle_survives_node_outage(self):
+        command = bs.Command()
+        node = mock.Mock()
+        node.get_latest_block.side_effect = BCHNUnavailable('node down')
+
+        class StopLoop(Exception):
+            pass
+
+        def stop_on_sleep(seconds):
+            raise StopLoop()
+
+        with mock.patch.object(bs, 'BCHN', return_value=node), \
+                mock.patch.object(bs.time, 'sleep', side_effect=stop_on_sleep):
+            with pytest.raises(StopLoop):
+                command.handle()
+
+        node.get_latest_block.assert_called()
 
     def test_attempt_counter_is_per_block(self):
         command = bs.Command()

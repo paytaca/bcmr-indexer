@@ -17,6 +17,7 @@ services:
     image: "redis:alpine"
     env_file:
       - /root/paytaca-bcmr/compose/.env_mainnet
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
   backend:
     container_name: paytaca_bcmr_backend
     build: /root/paytaca-bcmr

@@ -23,6 +23,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `allow_hash_mismatch` remains the explicit per-registry override. Both OP_RETURN
   encodings (CHIP-BCMR 32-byte push and the older 64-char hex push) are decoded by
   `decode_bcmr_op_return_asm`.
+- **The block scanner no longer crashes on a node outage.** The
+  `BCHNUnavailable` import that the outage handler references was missing, so the
+  first RPC outage raised `NameError`, exit-looping until supervisord marked the
+  scanner `FATAL` and indexing stalled.
+- **Redis clients all authenticate consistently.** The mainnet/chipnet Redis
+  services now enforce the configured password (`--requirepass`), and every cache
+  client (token/registry caches, signals, and CTS caches) uses the single
+  settings-configured `REDISKV` client instead of ad-hoc unauthenticated pools.
+  This restores Celery workers, the beat scheduler, and token/CTS cache reads.
 
 ## [0.1.0] - 2026-01-31
 Initial public release of the **BCMR Indexer**: a Django-based indexer + API for Bitcoin Cash Metadata Registry (BCMR) data and CashTokens registry/identity snapshots.
