@@ -23,6 +23,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `allow_hash_mismatch` remains the explicit per-registry override. Both OP_RETURN
   encodings (CHIP-BCMR 32-byte push and the older 64-char hex push) are decoded by
   `decode_bcmr_op_return_asm`.
+- **IPFS metadata publications published with base64url CIDs are now indexed.**
+  CIDv1 `u...` CIDs are normalized to the equivalent base32 form before gateway
+  requests, Pinata failures fall back to public IPFS gateways, and HTTP retries
+  are limited to 429/5xx responses so gateway errors are recorded instead of
+  becoming an inaccessible registry with no status code.
 
 ## [0.1.0] - 2026-01-31
 Initial public release of the **BCMR Indexer**: a Django-based indexer + API for Bitcoin Cash Metadata Registry (BCMR) data and CashTokens registry/identity snapshots.
