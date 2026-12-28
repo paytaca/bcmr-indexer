@@ -1,8 +1,7 @@
-import redis
 import json
-from decouple import config
 from rest_framework.views import APIView
 from django.http import JsonResponse
+from bcmr_main.utils import get_redis_client
 from cts.tasks import update_identity_snapshot_cache
 from ...registrycontenthelpers import get_identity_snapshot, get_identity_snapshot_basic
 
@@ -13,7 +12,7 @@ class IdentitySnapshot(APIView):
 
         category = kwargs.get('category', '')
         include_token_nfts = True if request.query_params.get('include_token_nfts', '').lower() == 'true' else False
-        client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+        client = get_redis_client()
         cache_key = f'identitysnapshot:{category}'
         identity_snapshot = client.get(cache_key)
 

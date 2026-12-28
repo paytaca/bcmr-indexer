@@ -52,6 +52,10 @@ def clear_cache(sender, instance=None, created=False, **kwargs):
         # pre-`hasTokenPage` key namespaces.
         for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
             keys_to_delete += client.keys(f'{prefix}:{c}') + client.keys(f'{prefix}:{c}:*')
+        # CTS cache entries share the same Redis DB.
+        keys_to_delete.append(f'identitysnapshot:{c}')
+        keys_to_delete.append(f'tokencategorymetadata:{c}')
+        keys_to_delete += client.keys(f'nftmetadata:{c}:*')
 
     # Also bust the txid:vout cache entry for this specific registry record
     if instance.txid and instance.index is not None:

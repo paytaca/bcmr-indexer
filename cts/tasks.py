@@ -1,9 +1,8 @@
-import redis
 import json
 import datetime
-from decouple import config
 from celery import shared_task
 from bcmr_main.models import Registry
+from bcmr_main.utils import get_redis_client
 from .registrycontenthelpers import (
   get_identity_snapshot_basic,
   get_nft_type,
@@ -11,7 +10,7 @@ from .registrycontenthelpers import (
 )
 @shared_task(queue='resolve_metadata')
 def update_identity_snapshot_cache(category, cache_key=None):
-  client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+  client = get_redis_client()
   # registry = Registry.find_registry_id(category)
   # if registry:
   #     r = Registry.objects.get(id=registry['registry_id'])
@@ -29,7 +28,7 @@ def update_identity_snapshot_cache(category, cache_key=None):
 
 @shared_task(queue='resolve_metadata')
 def update_nftmetadata_cache(category, commitment, cache_key=None):
-  client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+  client = get_redis_client()
   cache_key = cache_key or f'nftmetadata:{category}:{commitment}'  
   # r = Registry.objects.filter(contents__identities__has_key=category)
   # if r.exists():
@@ -49,7 +48,7 @@ def update_nftmetadata_cache(category, commitment, cache_key=None):
 
 @shared_task(queue='resolve_metadata')
 def update_tokencategorymetadata_cache(category, cache_key=None):
-  client = redis.Redis(host=config('REDIS_HOST', 'redis'), port=config('REDIS_PORT', 6379))
+  client = get_redis_client()
   cache_key = cache_key or f'tokencategorymetadata:{category}'
   # r = Registry.objects.filter(contents__identities__has_key=category)
 
