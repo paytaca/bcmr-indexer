@@ -6,6 +6,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- Token metadata responses (`GET /api/tokens/<category-id>/` and
+  `GET /api/tokens/<category-id>/<type_key>/`) include `hasTokenPage`, true when
+  the token's latest published BCMR identity revision carries the `token-page`
+  extension. The boolean is materialized once with the cached payload; the token
+  metadata cache namespace is versioned (`metadata:token:v2:`) so payloads cached
+  by an older deployment cannot hide the new field.
+
 ### Fixed
 - **BCHN node outages no longer stall or crash the indexer.** RPC calls use a 5s
   connect timeout (`BCHN_RPC_CONNECT_TIMEOUT`); the first connection-level failure

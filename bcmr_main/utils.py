@@ -2,8 +2,10 @@ from dataclasses import dataclass
 from typing import Optional
 import base64
 import binascii
+import json
 
 from django.conf import settings
+from django.db.models import F
 from django.utils import timezone
 from requests.adapters import HTTPAdapter, Retry
 from urllib3.exceptions import LocationParseError, MaxRetryError
@@ -31,6 +33,75 @@ _redis_pool = redis.ConnectionPool(
 def get_redis_client():
     """Return a Redis client backed by the shared connection pool."""
     return redis.Redis(connection_pool=_redis_pool)
+
+
+# Token payloads are schema-versioned inside the key: bump the version when the
+# response shape changes so entries written by an older deployment (with 24h
+# TTLs) cannot be served in place of the new shape.
+TOKEN_METADATA_CACHE_PREFIX = 'metadata:token:v2'
+
+# Missing NFT type keys are cached for a short time so a default payload does
+# not mask a type that gets published later.
+TOKEN_METADATA_TTL = 60 * 60 * 24
+MISSING_NFT_TYPE_TTL = 60 * 15
+
+
+def token_metadata_cache_key(category, nft_type_key=''):
+    """Cache key for the Paytaca-format token payload of ``category``."""
+    key = f'{TOKEN_METADATA_CACHE_PREFIX}:{category}'
+    if nft_type_key:
+        key += f':{nft_type_key}'
+    return key
+
+
+def cache_token_metadata(client, cache_key, response, nft_type_key, nft_type_key_exists):
+    """Store a Paytaca-format token payload in Redis with the appropriate TTL."""
+    ttl = (
+        MISSING_NFT_TYPE_TTL
+        if nft_type_key and not nft_type_key_exists
+        else TOKEN_METADATA_TTL
+    )
+    client.set(cache_key, json.dumps(response), ex=ttl)
+
+
+def latest_identity_snapshot(identity_snapshots):
+    """Return the latest identity snapshot from a BCMR identity history.
+
+    Handles both the standard timestamp-keyed dict and the non-standard list
+    form some registries publish. Returns None when no snapshot exists.
+    """
+    if isinstance(identity_snapshots, list):
+        return identity_snapshots[0] if identity_snapshots else None
+    if not isinstance(identity_snapshots, dict) or not identity_snapshots:
+        return None
+    parsed = []
+    for key in identity_snapshots:
+        try:
+            parsed.append((parser.parse(key), key))
+        except (TypeError, ValueError):
+            pass
+    latest_key = max(parsed)[1] if parsed else list(identity_snapshots.keys())[-1]
+    return identity_snapshots[latest_key]
+
+
+def get_latest_registry_for_category(category):
+    """Return the most recently published registry for ``category``.
+
+    ``publisher_id`` is a foreign key, not a publication order: a registry
+    published from a lower-ID identity output can be newer than one published
+    from a higher-ID output. Ordering by it can therefore return a stale
+    registry and hide metadata added by a later publication (for example a
+    ``token-page`` extension). Publication time is the authoritative order;
+    the row id breaks ties and orders rows without a timestamp.
+    """
+    return (
+        Registry.objects.filter(
+            contents__identities__has_key=category,
+            publisher__identities__contains=[category],
+        )
+        .order_by(F('date_created').desc(nulls_last=True), F('id').desc())
+        .first()
+    )
 
 
 def timestamp_to_date(timestamp):
@@ -361,6 +432,12 @@ def is_authhead(token_id, identity_output_txid):
     return (identity_output_txid == authhead, authhead)
 
 def transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft):
+    """Add Paytaca-specific fields to ``identity_snapshot``.
+
+    Mutates and returns ``identity_snapshot`` in place; callers must not share
+    snapshot dicts across requests. ``hasTokenPage`` is camelCase for the
+    Paytaca client API, unlike the snake_case ``is_nft``/``nft_type`` fields.
+    """
     nft_type_key_exists = False
     
     nft_type = 'sequential'
@@ -397,6 +474,12 @@ def transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft
         identity_snapshot.pop('_meta')
 
     if identity_snapshot:
+        # Precomputed at parse/read time and stored with the cached payload:
+        # clients only need a boolean, not the extension object itself.
+        extensions = identity_snapshot.get('extensions')
+        identity_snapshot['hasTokenPage'] = bool(
+            isinstance(extensions, dict) and extensions.get('token-page')
+        )
         identity_snapshot['is_nft'] = is_nft
         identity_snapshot['nft_type'] = nft_type
     
