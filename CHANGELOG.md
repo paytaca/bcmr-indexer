@@ -40,6 +40,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   client (token/registry caches, signals, and CTS caches) uses the single
   settings-configured `REDISKV` client instead of ad-hoc unauthenticated pools.
   This restores Celery workers, the beat scheduler, and token/CTS cache reads.
+- **CTS metadata caches are invalidated with registry and token caches.** The
+  `clear_cache` management command and the registry post-save signal now delete
+  the `identitysnapshot:`, `tokencategorymetadata:` and `nftmetadata:` keys that
+  share the authenticated Redis database, so registry updates cannot serve
+  stale CTS metadata.
 - **IPFS metadata publications published with base64url CIDs are now indexed.**
   CIDv1 `u...` CIDs are normalized to the equivalent base32 form before gateway
   requests, Pinata failures fall back to public IPFS gateways, and HTTP retries

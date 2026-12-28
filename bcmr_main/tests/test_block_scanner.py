@@ -117,7 +117,7 @@ class TestBlockScannerFailureHandling:
             with pytest.raises(StopLoop):
                 command.handle()
 
-        node.get_latest_block.assert_called()
+        node.get_latest_block.assert_called_once()
 
     def test_attempt_counter_is_per_block(self):
         command = bs.Command()

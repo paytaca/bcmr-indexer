@@ -3,7 +3,7 @@ from bcmr_main.utils import TOKEN_METADATA_CACHE_PREFIX, get_redis_client
 
 
 class Command(BaseCommand):
-    help = "Clear registries and token metadata cache"
+    help = "Clear registries, token metadata, and CTS caches"
 
     def add_arguments(self, parser):
         parser.add_argument("category", nargs="+", type=str)
@@ -16,6 +16,9 @@ class Command(BaseCommand):
             if category == 'all':
                 keys_to_delete += client.keys('registry:token:*')
                 keys_to_delete += client.keys('registry:*:*')
+                keys_to_delete += client.keys('identitysnapshot:*')
+                keys_to_delete += client.keys('tokencategorymetadata:*')
+                keys_to_delete += client.keys('nftmetadata:*')
                 for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
                     keys_to_delete += client.keys(f'{prefix}:*')
             else:
@@ -27,6 +30,10 @@ class Command(BaseCommand):
                 for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
                     keys_to_delete += client.keys(f'{prefix}:{category}')
                     keys_to_delete += client.keys(f'{prefix}:{category}:*')
+                # CTS cache keys share the same Redis DB
+                keys_to_delete += client.keys(f'identitysnapshot:{category}')
+                keys_to_delete += client.keys(f'tokencategorymetadata:{category}')
+                keys_to_delete += client.keys(f'nftmetadata:{category}:*')
 
         valid_keys = [k for k in keys_to_delete if k is not None]
         if valid_keys:
