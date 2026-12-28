@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
+import base64
+import binascii
 
 from django.conf import settings
 from django.utils import timezone
@@ -51,12 +53,39 @@ def normalize_bcmr_url(url):
     return url
 
 
+def normalize_ipfs_cid(cid):
+    """Return a gateway-friendly encoding for CIDv1 base64url CIDs.
+
+    IPFS multibase prefixes are different encodings of the same CID bytes.
+    Pinata rejects the base64url ``u`` form with ``ERR_ID:00004`` while
+    accepting the equivalent base32 form, so convert it before building gateway
+    URLs.
+    """
+    if not cid.startswith('u') or '/' in cid:
+        return cid
+    encoded = cid[1:]
+    try:
+        raw = base64.b64decode(
+            (encoded + '=' * (-len(encoded) % 4)).encode('ascii'),
+            altchars=b'-_',
+            validate=True,
+        )
+    except (UnicodeEncodeError, binascii.Error, ValueError):
+        return cid
+    if len(raw) < 2 or raw[0] != 1:  # CIDv1
+        return cid
+    return 'b' + base64.b32encode(raw).decode('ascii').lower().rstrip('=')
+
+
 def _request_url(url):
     response = None
     try:
         session = requests.Session()
-        retry_triggers = tuple( x for x in requests.status_codes._codes if x not in [200, 301, 302, 307, 308, 404])
-        retries = Retry(total=3, backoff_factor=0.1, status_forcelist=retry_triggers)
+        retries = Retry(
+            total=3,
+            backoff_factor=0.1,
+            status_forcelist=(429, 500, 502, 503, 504),
+        )
         session.mount('https://', HTTPAdapter(max_retries=retries))
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
@@ -92,27 +121,25 @@ def download_url(url):
         ipfs_cid = url[ipfs_cid_index:]
 
     if ipfs_cid:
+        ipfs_cid = normalize_ipfs_cid(ipfs_cid)
+        ipfs_gateways = [
+            "w3s.link",
+            "nftstorage.link",
+            "ipfs.filebase.io",
+        ]
         if settings.PINATA_GATEWAY_TOKEN:
-            ipfs_gateways = [
-                "ipfs.paytaca.com",
-            ]
-        else:
-            ipfs_gateways = [
-                "w3s.link",
-                "nftstorage.link",
-                "cf-ipfs.com",
-                "cloudflare-ipfs.com",
-                "ipfs-gateway.clud",
-                "ipfs.filebase.io"
-            ]
-        # random.shuffle(ipfs_gateways)
+            ipfs_gateways.insert(0, "ipfs.paytaca.com")
+        last_response = None
         for ipfs_gateway in ipfs_gateways:
             final_url = f'https://{ipfs_gateway}/ipfs/{ipfs_cid}'
             if ipfs_gateway == 'ipfs.paytaca.com':
                 final_url += f'?pinataGatewayToken={settings.PINATA_GATEWAY_TOKEN}'
             response = _request_url(final_url)
             if response and response.status_code == 200:
-                break
+                return response
+            if response is not None:
+                last_response = response
+        response = last_response
     else:
         response = _request_url(url)
     return response
