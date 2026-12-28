@@ -1,5 +1,6 @@
 from unittest import mock
 
+import fnmatch
 import json
 import logging
 from datetime import timedelta
@@ -17,6 +18,7 @@ from bcmr_main.utils import (
     transform_to_paytaca_expected_format,
 )
 from bcmr_main.models import IdentityOutput, Registry, Token
+from bcmr_main.tasks import update_registry_and_nft_cache
 from bcmr_main.views.token_view import TokenView
 
 
@@ -298,10 +300,14 @@ class _RecordingRedis:
         return True
 
     def keys(self, pattern='*'):
-        return []
+        return [key for key in self.store if fnmatch.fnmatchcase(key, pattern)]
 
     def delete(self, *keys):
-        return 0
+        removed = 0
+        for key in keys:
+            if self.store.pop(key, None) is not None:
+                removed += 1
+        return removed
 
 
 @pytest.mark.django_db
@@ -363,3 +369,47 @@ class TestTokenEndpointHasTokenPage:
         payload = self._get(_RecordingRedis(), with_token_page=False)
 
         assert payload['hasTokenPage'] is False
+
+
+@pytest.mark.django_db
+class TestBackgroundRefresh:
+    CATEGORY = 'b' * 64
+    REVISION = '2024-02-01T00:00:00Z'
+
+    def test_refresh_preserves_token_is_nft(self):
+        cache = _RecordingRedis()
+        publisher = IdentityOutput.objects.create(
+            txid='1' * 64, identities=[self.CATEGORY],
+        )
+        with mock.patch('bcmr_main.signals.get_redis_client', return_value=cache):
+            Registry.objects.create(
+                txid='3' * 64,
+                index=0,
+                publisher=publisher,
+                contents={
+                    '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
+                    'version': {'major': 0, 'minor': 0, 'patch': 0},
+                    'latestRevision': self.REVISION,
+                    'registryIdentity': self.CATEGORY,
+                    'identities': {
+                        self.CATEGORY: {
+                            self.REVISION: {
+                                'name': 'Refresh Test',
+                                'token': {
+                                    'category': self.CATEGORY,
+                                    'symbol': 'RFT',
+                                    'decimals': 0,
+                                },
+                            },
+                        },
+                    },
+                },
+                date_created=timezone.now(),
+            )
+        Token.objects.create(category=self.CATEGORY, is_nft=False)
+
+        with mock.patch('bcmr_main.tasks.get_redis_client', return_value=cache):
+            update_registry_and_nft_cache(self.CATEGORY, '')
+
+        cached = json.loads(cache.store[token_metadata_cache_key(self.CATEGORY)])
+        assert cached['is_nft'] is False

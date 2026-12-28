@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Optional
 import base64
 import binascii
+import json
 
 from django.conf import settings
 from django.db.models import F
@@ -39,6 +40,11 @@ def get_redis_client():
 # TTLs) cannot be served in place of the new shape.
 TOKEN_METADATA_CACHE_PREFIX = 'metadata:token:v2'
 
+# Missing NFT type keys are cached for a short time so a default payload does
+# not mask a type that gets published later.
+TOKEN_METADATA_TTL = 60 * 60 * 24
+MISSING_NFT_TYPE_TTL = 60 * 15
+
 
 def token_metadata_cache_key(category, nft_type_key=''):
     """Cache key for the Paytaca-format token payload of ``category``."""
@@ -46,6 +52,16 @@ def token_metadata_cache_key(category, nft_type_key=''):
     if nft_type_key:
         key += f':{nft_type_key}'
     return key
+
+
+def cache_token_metadata(client, cache_key, response, nft_type_key, nft_type_key_exists):
+    """Store a Paytaca-format token payload in Redis with the appropriate TTL."""
+    ttl = (
+        MISSING_NFT_TYPE_TTL
+        if nft_type_key and not nft_type_key_exists
+        else TOKEN_METADATA_TTL
+    )
+    client.set(cache_key, json.dumps(response), ex=ttl)
 
 
 def get_latest_registry_for_category(category):
@@ -396,6 +412,12 @@ def is_authhead(token_id, identity_output_txid):
     return (identity_output_txid == authhead, authhead)
 
 def transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft):
+    """Add Paytaca-specific fields to ``identity_snapshot``.
+
+    Mutates and returns ``identity_snapshot`` in place; callers must not share
+    snapshot dicts across requests. ``hasTokenPage`` is camelCase for the
+    Paytaca client API, unlike the snake_case ``is_nft``/``nft_type`` fields.
+    """
     nft_type_key_exists = False
     
     nft_type = 'sequential'
@@ -435,8 +457,8 @@ def transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft
         # Precomputed at parse/read time and stored with the cached payload:
         # clients only need a boolean, not the extension object itself.
         extensions = identity_snapshot.get('extensions')
-        identity_snapshot['hasTokenPage'] = (
-            isinstance(extensions, dict) and bool(extensions.get('token-page'))
+        identity_snapshot['hasTokenPage'] = bool(
+            isinstance(extensions, dict) and extensions.get('token-page')
         )
         identity_snapshot['is_nft'] = is_nft
         identity_snapshot['nft_type'] = nft_type

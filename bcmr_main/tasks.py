@@ -14,7 +14,7 @@ from dateutil.parser import parse as parse_datetime
 from bcmr_main.op_return import *
 from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.models import *
-from bcmr_main.utils import get_latest_registry_for_category, get_redis_client, timestamp_to_date, fetch_authchain_from_chaingraph, token_metadata_cache_key, transform_to_paytaca_expected_format
+from bcmr_main.utils import cache_token_metadata, get_latest_registry_for_category, get_redis_client, timestamp_to_date, fetch_authchain_from_chaingraph, token_metadata_cache_key, transform_to_paytaca_expected_format
 
 
 LOGGER = logging.getLogger(__name__)
@@ -480,15 +480,10 @@ def update_registry_and_nft_cache(category, nft_type_key):
         latest_key, history_date = snapshots[-1]
         identity_snapshot = identity_snapshots[latest_key]
         if identity_snapshot:
-            response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, True)
-            if nft_type_key:
-                if nft_type_key_exists:
-                    client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
-                else:
-                    # Saving, the default token metadata of non existing key, but expire early
-                    client.set(cache_key, json.dumps(response), ex=(60 * 15))
-            else:
-                client.set(cache_key, json.dumps(response), ex=(60 * 60 * 24))
+            token = Token.objects.filter(category=category).first()
+            is_nft = token.is_nft if token else False
+            response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft)
+            cache_token_metadata(client, cache_key, response, nft_type_key, nft_type_key_exists)
 
 
 @shared_task(queue='watch_registry_changes')
