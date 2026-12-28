@@ -13,6 +13,7 @@ from bcmr_main.app.BitcoinCashMetadataRegistry import BitcoinCashMetadataRegistr
 from bcmr_main.op_return import process_op_return
 from bcmr_main.utils import (
     get_latest_registry_for_category,
+    latest_identity_snapshot,
     timestamp_to_date,
     token_metadata_cache_key,
     transform_to_paytaca_expected_format,
@@ -371,45 +372,85 @@ class TestTokenEndpointHasTokenPage:
         assert payload['hasTokenPage'] is False
 
 
+class TestLatestIdentitySnapshot:
+    OLD = '2024-01-01T00:00:00Z'
+    NEW = '2024-02-01T00:00:00Z'
+
+    def test_picks_latest_timestamp_regardless_of_insertion_order(self):
+        snapshots = {'new': 1, 'old': 0}
+        history = {self.NEW: snapshots['new'], self.OLD: snapshots['old']}
+        assert latest_identity_snapshot(history) == 1
+
+    def test_handles_list_format(self):
+        assert latest_identity_snapshot([{'name': 'only'}]) == {'name': 'only'}
+        assert latest_identity_snapshot([]) is None
+
+    def test_empty_or_unparseable_history(self):
+        assert latest_identity_snapshot({}) is None
+        assert latest_identity_snapshot({'not-a-date': 'fallback'}) == 'fallback'
+
+
 @pytest.mark.django_db
 class TestBackgroundRefresh:
     CATEGORY = 'b' * 64
     REVISION = '2024-02-01T00:00:00Z'
 
-    def test_refresh_preserves_token_is_nft(self):
-        cache = _RecordingRedis()
+    def _create_registry(self, identity_snapshots):
         publisher = IdentityOutput.objects.create(
             txid='1' * 64, identities=[self.CATEGORY],
         )
-        with mock.patch('bcmr_main.signals.get_redis_client', return_value=cache):
-            Registry.objects.create(
-                txid='3' * 64,
-                index=0,
-                publisher=publisher,
-                contents={
-                    '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
-                    'version': {'major': 0, 'minor': 0, 'patch': 0},
-                    'latestRevision': self.REVISION,
-                    'registryIdentity': self.CATEGORY,
-                    'identities': {
-                        self.CATEGORY: {
-                            self.REVISION: {
-                                'name': 'Refresh Test',
-                                'token': {
-                                    'category': self.CATEGORY,
-                                    'symbol': 'RFT',
-                                    'decimals': 0,
-                                },
-                            },
-                        },
-                    },
+        contents = {
+            '$schema': 'https://cashtokens.org/bcmr-v2.schema.json',
+            'version': {'major': 0, 'minor': 0, 'patch': 0},
+            'latestRevision': self.REVISION,
+            'registryIdentity': self.CATEGORY,
+            'identities': {self.CATEGORY: identity_snapshots},
+        }
+        # The post_save clear_cache signal expects the standard dict shape, so
+        # legacy list-format contents are written after creation.
+        registry = Registry.objects.create(
+            txid='3' * 64,
+            index=0,
+            publisher=publisher,
+            contents={
+                **contents,
+                'identities': {
+                    self.CATEGORY: {self.REVISION: self._snapshot('Initial')},
                 },
-                date_created=timezone.now(),
-            )
-        Token.objects.create(category=self.CATEGORY, is_nft=False)
+            },
+            date_created=timezone.now(),
+        )
+        Registry.objects.filter(pk=registry.pk).update(contents=contents)
 
-        with mock.patch('bcmr_main.tasks.get_redis_client', return_value=cache):
+    def _snapshot(self, name):
+        return {
+            'name': name,
+            'token': {
+                'category': self.CATEGORY,
+                'symbol': 'RFT',
+                'decimals': 0,
+            },
+        }
+
+    def test_refresh_preserves_token_is_nft(self):
+        cache = _RecordingRedis()
+        # Registry post_save signal and the task resolve Redis independently.
+        with mock.patch('bcmr_main.signals.get_redis_client', return_value=cache), \
+                mock.patch('bcmr_main.tasks.get_redis_client', return_value=cache):
+            self._create_registry({self.REVISION: self._snapshot('Refresh Test')})
+            Token.objects.create(category=self.CATEGORY, is_nft=False)
             update_registry_and_nft_cache(self.CATEGORY, '')
 
         cached = json.loads(cache.store[token_metadata_cache_key(self.CATEGORY)])
         assert cached['is_nft'] is False
+
+    def test_refresh_handles_list_format_snapshots(self):
+        cache = _RecordingRedis()
+        with mock.patch('bcmr_main.signals.get_redis_client', return_value=cache), \
+                mock.patch('bcmr_main.tasks.get_redis_client', return_value=cache):
+            self._create_registry([self._snapshot('List Format')])
+            Token.objects.create(category=self.CATEGORY, is_nft=False)
+            update_registry_and_nft_cache(self.CATEGORY, '')
+
+        cached = json.loads(cache.store[token_metadata_cache_key(self.CATEGORY)])
+        assert cached['name'] == 'List Format'

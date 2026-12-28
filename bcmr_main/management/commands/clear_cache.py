@@ -16,7 +16,8 @@ class Command(BaseCommand):
             if category == 'all':
                 keys_to_delete += client.keys('registry:token:*')
                 keys_to_delete += client.keys('registry:*:*')
-                keys_to_delete += client.keys('metadata:token:*')
+                for prefix in (TOKEN_METADATA_CACHE_PREFIX, 'metadata:token'):
+                    keys_to_delete += client.keys(f'{prefix}:*')
             else:
                 # Exact registry key (no sub-keys) and token keys: exact plus
                 # any wildcard sub-keys, in the current and the

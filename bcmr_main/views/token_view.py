@@ -4,10 +4,7 @@ from rest_framework.views import APIView
 from django.http import JsonResponse
 from bcmr_main.models import Token
 from bcmr_main.tasks import update_registry_and_nft_cache
-import dateutil.parser
-from operator import itemgetter
-from dateutil.parser import parse as parse_datetime
-from bcmr_main.utils import cache_token_metadata, get_latest_registry_for_category, get_redis_client, token_metadata_cache_key, transform_to_paytaca_expected_format
+from bcmr_main.utils import cache_token_metadata, get_latest_registry_for_category, get_redis_client, latest_identity_snapshot, token_metadata_cache_key, transform_to_paytaca_expected_format
 
 # Only refresh a cached entry in the background at most this often, so a hot
 # token endpoint doesn't enqueue one task per request.
@@ -44,26 +41,9 @@ class TokenView(APIView):
         else:
             r = get_latest_registry_for_category(category)
             if r:
-                identity_snapshots = r.contents['identities'][category]
-                identity_snapshot = None
-
-                # Handle non-standard BCMR format where identity_snapshots is a list
-                if isinstance(identity_snapshots, list):
-                    # If it's a list, take the first (and presumably only) item
-                    if identity_snapshots:
-                        identity_snapshot = identity_snapshots[0]
-                else:
-                    # Standard BCMR format - dictionary with timestamp keys
-                    snapshot_keys = identity_snapshots.keys()
-                    snapshots = []
-                    for snapshot_key in snapshot_keys:
-                        try:
-                            snapshots.append([snapshot_key, parse_datetime(snapshot_key)])
-                        except dateutil.parser._parser.ParserError:
-                            pass
-                    if snapshots:
-                        latest_key, history_date = max(snapshots, key=itemgetter(1))
-                        identity_snapshot = identity_snapshots[latest_key]
+                identity_snapshot = latest_identity_snapshot(
+                    r.contents['identities'][category]
+                )
 
                 if identity_snapshot:
                     response, nft_type_key_exists = transform_to_paytaca_expected_format(identity_snapshot, nft_type_key, is_nft)

@@ -8,13 +8,10 @@ from django.db.models import Q
 from django.conf import settings
 from bcmr_main.metadata import generate_token_metadata
 from celery import shared_task
-import dateutil.parser
-from operator import itemgetter
-from dateutil.parser import parse as parse_datetime
 from bcmr_main.op_return import *
 from bcmr_main.bchn import BCHN, BCHNUnavailable
 from bcmr_main.models import *
-from bcmr_main.utils import cache_token_metadata, get_latest_registry_for_category, get_redis_client, timestamp_to_date, fetch_authchain_from_chaingraph, token_metadata_cache_key, transform_to_paytaca_expected_format
+from bcmr_main.utils import cache_token_metadata, get_latest_registry_for_category, get_redis_client, latest_identity_snapshot, timestamp_to_date, fetch_authchain_from_chaingraph, token_metadata_cache_key, transform_to_paytaca_expected_format
 
 
 LOGGER = logging.getLogger(__name__)
@@ -468,17 +465,9 @@ def update_registry_and_nft_cache(category, nft_type_key):
     cache_key = token_metadata_cache_key(category, nft_type_key)
     r = get_latest_registry_for_category(category)
     if r:
-        identity_snapshots = r.contents['identities'][category]
-        snapshot_keys = identity_snapshots.keys()
-        snapshots = []
-        for snapshot_key in snapshot_keys:
-            try:
-                snapshots.append([snapshot_key, parse_datetime(snapshot_key)])
-            except dateutil.parser._parser.ParserError:
-                pass
-        snapshots.sort(key=itemgetter(1))
-        latest_key, history_date = snapshots[-1]
-        identity_snapshot = identity_snapshots[latest_key]
+        identity_snapshot = latest_identity_snapshot(
+            r.contents['identities'][category]
+        )
         if identity_snapshot:
             token = Token.objects.filter(category=category).first()
             is_nft = token.is_nft if token else False

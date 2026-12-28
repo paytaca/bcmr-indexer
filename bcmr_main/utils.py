@@ -64,6 +64,26 @@ def cache_token_metadata(client, cache_key, response, nft_type_key, nft_type_key
     client.set(cache_key, json.dumps(response), ex=ttl)
 
 
+def latest_identity_snapshot(identity_snapshots):
+    """Return the latest identity snapshot from a BCMR identity history.
+
+    Handles both the standard timestamp-keyed dict and the non-standard list
+    form some registries publish. Returns None when no snapshot exists.
+    """
+    if isinstance(identity_snapshots, list):
+        return identity_snapshots[0] if identity_snapshots else None
+    if not isinstance(identity_snapshots, dict) or not identity_snapshots:
+        return None
+    parsed = []
+    for key in identity_snapshots:
+        try:
+            parsed.append((parser.parse(key), key))
+        except (TypeError, ValueError):
+            pass
+    latest_key = max(parsed)[1] if parsed else list(identity_snapshots.keys())[-1]
+    return identity_snapshots[latest_key]
+
+
 def get_latest_registry_for_category(category):
     """Return the most recently published registry for ``category``.
 
