@@ -6,6 +6,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- Token metadata responses (`GET /api/tokens/<category-id>/` and
+  `GET /api/tokens/<category-id>/<type_key>/`) include `hasTokenPage`, true when
+  the token's latest published BCMR identity revision carries the `token-page`
+  extension. The boolean is materialized once with the cached payload; the token
+  metadata cache namespace is versioned (`metadata:token:v2:`) so payloads cached
+  by an older deployment cannot hide the new field.
+
 ### Fixed
 - **BCHN node outages no longer stall or crash the indexer.** RPC calls use a 5s
   connect timeout (`BCHN_RPC_CONNECT_TIMEOUT`); the first connection-level failure
@@ -32,6 +40,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   client (token/registry caches, signals, and CTS caches) uses the single
   settings-configured `REDISKV` client instead of ad-hoc unauthenticated pools.
   This restores Celery workers, the beat scheduler, and token/CTS cache reads.
+- **IPFS metadata publications published with base64url CIDs are now indexed.**
+  CIDv1 `u...` CIDs are normalized to the equivalent base32 form before gateway
+  requests, Pinata failures fall back to public IPFS gateways, and HTTP retries
+  are limited to 429/5xx responses so gateway errors are recorded instead of
+  becoming an inaccessible registry with no status code.
 
 ## [0.1.0] - 2026-01-31
 Initial public release of the **BCMR Indexer**: a Django-based indexer + API for Bitcoin Cash Metadata Registry (BCMR) data and CashTokens registry/identity snapshots.

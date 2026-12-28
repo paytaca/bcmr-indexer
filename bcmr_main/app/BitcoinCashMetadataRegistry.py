@@ -1,9 +1,23 @@
 
 import json
 from typing import Dict
+from dateutil.parser import parse as parse_datetime
 from jsonschema import validate
 from django.conf import settings
 class BitcoinCashMetadataRegistry:
+  @staticmethod
+  def _latest_timestamp(history):
+    """Return the most recent identity revision, not the last inserted key.
+
+    BCMR histories are keyed by ISO timestamps but JSON object order is not
+    chronological, so insertion order can select an older revision and miss
+    metadata added later (for example a ``token-page`` extension).
+    """
+    try:
+      return max(history.keys(), key=parse_datetime)
+    except (TypeError, ValueError):
+      return list(history.keys())[-1]
+
   def __init__(self, contents:Dict) -> None:
     self.contents = contents
     self._schema = contents.get('schema')
@@ -19,7 +33,7 @@ class BitcoinCashMetadataRegistry:
     self.authchainIdentity = contents.get('authchainIdentity')
 
   def get_identity_history_timestamp(self):
-    return list(self.identities[self.registryIdentity].keys())[-1]
+    return self._latest_timestamp(self.identities[self.registryIdentity])
 
   def get_identity_snapshot(self):
     # onchain registry 
@@ -34,7 +48,7 @@ class BitcoinCashMetadataRegistry:
         authbase = list(self.identities.keys())
         if authbase:
           authbase = authbase[0]
-          identity_history_timestamp = list(self.identities[authbase].keys())[-1]
+          identity_history_timestamp = self._latest_timestamp(self.identities[authbase])
           return self.identities.get(authbase).get(identity_history_timestamp)
 
       self.registryIdentity
